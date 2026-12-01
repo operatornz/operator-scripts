@@ -7,8 +7,8 @@ No AI in here. It reads what the client answered, picks the offers, fills the bl
 The wording and suggested prices live in the Offer Bank in Copy Rules (Notion). Claude saves that section, verbatim,
 to bank.md on each run. Never reword it here, and never keep a second copy.
 
-bank.md format, per offer: a bold header line, then "Subject:", "Offer:" and "Suggested price:" lines, then one
-"Reply line:" after the last offer. Suggested price is one of: none, $180, first hour, 25% off first hour.
+bank.md format, per offer: a bold header "Name ~ Suggested price: X", then "Subject:" and "Offer:" lines, then one
+"Reply/CTA line" header after the last offer. Suggested price is one of: none, $180, first hour, 25% off first hour.
 
 Input   offers_input.json  (Claude writes it from the corrected Client Record)
   {"first_hour": 179,
@@ -62,25 +62,38 @@ def parse_suggested(raw, label):
 
 
 def parse_bank(path):
-    """Offer Bank saved from Notion. Notion escapes characters with a backslash, so those are stripped first."""
+    """Offer Bank saved from Notion. Notion escapes characters with a backslash, so those are stripped first.
+    Each offer has a bold header "Name ~ Suggested price: X", then Subject: and Offer: lines.
+    After the last offer, a bold "Reply/CTA line" header, with the text on the same or the next line."""
     with open(path, encoding="utf-8") as f:
         text = re.sub(r"\\(.)", r"\1", f.read())
-    offers, cur, reply = [], None, None
+    offers, cur, reply, in_reply = [], None, None, False
     for line in text.splitlines():
         line = line.strip()
-        m = re.fullmatch(r"<b>(?:<u>)?\s*(.+?)\s*:?\s*(?:</u>)?</b>", line)
+        m = re.fullmatch(r"<b>(?:<u>)?\s*(.+?)\s*(?:</u>)?</b>(.*)", line)
         if m:
-            key = m.group(1).lower().replace("-", "").replace(" ", "")
+            head, rest = m.group(1), m.group(2)
+            if re.match(r"reply", head, re.I):
+                in_reply, cur = True, None
+                reply = re.sub(r"(<br\s*/>)+$", "", rest.strip()).strip() or None
+                continue
+            in_reply = False
+            name, _, price = head.partition("Suggested price:")
+            key = re.sub(r"[^a-z]", "", name.lower())
             hit = next(((i, lab) for pre, i, lab in OFFER_IDS if key.startswith(pre)), None)
             cur = {"id": hit[0], "label": hit[1]} if hit else None
             if cur:
+                if price.strip():
+                    cur["suggested_raw"] = price.strip()
                 offers.append(cur)
+            continue
+        if in_reply:
+            if line and not reply:
+                reply = re.sub(r"(<br\s*/>)+$", "", line).strip()
             continue
         for tag, field in (("Subject:", "subject"), ("Offer:", "offer"), ("Suggested price:", "suggested_raw")):
             if cur is not None and line.startswith(tag):
                 cur[field] = line[len(tag):].strip()
-        if line.startswith("Reply line:"):
-            reply = line[len("Reply line:"):].strip()
     ids = [o["id"] for o in offers]
     if ids != [i for _, i, _ in OFFER_IDS]:
         die("bank.md must hold these 7 offers in this order: " + ", ".join(i for _, i, _ in OFFER_IDS)
@@ -88,11 +101,11 @@ def parse_bank(path):
     for o in offers:
         for field in ("subject", "offer", "suggested_raw"):
             if not o.get(field):
-                die(f"{o['label']} has no {field.replace('_raw', '').replace('suggested', 'Suggested price')} line in bank.md.")
+                die(f"{o['label']} has no {field.replace('_raw', '').replace('suggested', 'Suggested price')} in bank.md.")
         o["suggested"] = parse_suggested(o.pop("suggested_raw"), o["label"])
         o["uses_normal"] = "[NORMAL]" in o["offer"]
     if not reply:
-        die("bank.md has no 'Reply line:'.")
+        die("bank.md has no Reply/CTA line.")
     return {"offers": offers, "reply_cta": reply}
 
 
@@ -147,8 +160,8 @@ def build(inp, bank):
     first_hour = parse_number(inp["first_hour"]) if str(inp.get("first_hour", "")).strip() else None
     name = str(inp.get("answers_phone", "")).strip()
     answers = inp.get("offers", {})
-    if not name:
-        die("answers_phone is empty. reply_cta needs a name ([NAME]). Get it from the Client Record, People.")
+    if not name and any("[NAME]" in t for t in [bank["reply_cta"]] + [o["offer"] for o in bank["offers"]]):
+        die("answers_phone is empty. The bank uses [NAME]. Get it from the Client Record, People.")
 
     live, open_client, open_internal, notes = [], [], [], []
     asked_first_hour = False
