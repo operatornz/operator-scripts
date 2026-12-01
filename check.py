@@ -25,6 +25,13 @@ SLOT_URL_RE = re.compile(r"^(service|area)_\d+_url$")
 CARD_SLOTS = range(1, 7)  # service cards on the home page
 CARD_NAME_MAX = 30        # same number as Copy Rules
 CARD_KEY_RE = re.compile(r"^service_(\d+)(_description)?$")
+# keys the AI writes (Copy Rules, Hero to Contact). Offers, Fixed text, IDs, URLs and images are not copy.
+COPY_KEY_RE = re.compile(
+    r"^(hero_(eyebrow|headline|bullet_[12])|services_(headline|subheadline)|home_trust_(heading|paragraph)"
+    r"|stat_[123]_(headline|subheadline)|service_\d+(_description)?|s\d+_(price_range|cost_[13]|why_[123])"
+    r"|areas_(intro|heading)|area_\d+_intro|why_choose_bullet_subheadline_[123]|about_paragraph_[12]"
+    r"|project_[1-4]_description|review_[1-6]_(quote|nameservice)|faq_[qa][1-9]|contact_subheadline)$")
+EMOJI_RE = re.compile("[\U0001F300-\U0001FAFF☀-➿️]")
 
 
 def read_values(path):
@@ -136,6 +143,31 @@ def run_checks(final, current_vals, data_values, cfg, verbose=False):
     hits = [f"{k} contains '{b[:40]}'" for k, v in final.items() for b in banned if b.lower() in v.lower()]
     if hits:
         blocking.append(("BANNED TEXT", hits))
+
+    # Copy Rules rule 4 on written copy: no em or en dashes, no double quotes, no emoji, no line breaks
+    char_issues = []
+    for k, v in sorted(data_values.items()):
+        if not COPY_KEY_RE.match(k):
+            continue
+        for bad, label in ((re.compile(r"[–—]"), "dash"), (re.compile(r"[\"“”]"), "double quote"),
+                           (EMOJI_RE, "emoji"), (re.compile(r"[\r\n]|<br", re.I), "line break")):
+            if bad.search(v):
+                char_issues.append(f"{k} has a {label}")
+    if char_issues:
+        blocking.append(("BANNED CHARACTER (Copy Rules rule 4)", char_issues))
+
+    # no sentence of 7 or more words in two values. The shared price sentence in areas 10 to 40 is allowed.
+    seen = {}
+    for k, v in sorted(data_values.items()):
+        if not COPY_KEY_RE.match(k):
+            continue
+        for s in re.split(r"(?<=[.!?])\s+", v):
+            norm = re.sub(r"[^a-z0-9 ]", "", s.lower()).strip()
+            if len(norm.split()) >= 7 and not norm.startswith("the first hour is"):
+                seen.setdefault(norm, []).append(k)
+    repeats = [f"{', '.join(keys)}: '{n[:60]}...'" for n, keys in seen.items() if len(set(keys)) > 1]
+    if repeats:
+        blocking.append(("SAME SENTENCE IN TWO VALUES (7+ words)", sorted(repeats)))
 
     # every filled slot has a URL, every URL has a slot, no orphan fields on empty slots
     slot_issues = []
